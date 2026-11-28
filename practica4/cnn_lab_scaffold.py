@@ -26,7 +26,6 @@ Regla metodológica del laboratorio:
 import argparse
 import json
 import random
-import textwrap
 import time
 from pathlib import Path
 
@@ -65,8 +64,11 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-def get_device() -> torch.device:
+def get_device(use_cpu: bool) -> torch.device:
     """Elige GPU (CUDA o Apple MPS) si existe; si no, CPU."""
+    if use_cpu:
+        return torch.device("cpu")
+
     if torch.cuda.is_available():
         return torch.device("cuda")
     mps = getattr(torch.backends, "mps", None)
@@ -80,7 +82,7 @@ def get_device() -> torch.device:
 # ─────────────────────────────────────────────────────────────────────────────
 def make_fake(n: int, seed: int):
     """Datos sintéticos: cada clase es un patrón suave fijo más ruido gaussiano."""
-    g_proto = torch.Generator().manual_seed(123)          # mismos patrones en train y test
+    g_proto = torch.Generator().manual_seed(123)  # mismos patrones en train y test
     protos = torch.randn(10, 1, 28, 28, generator=g_proto)
     protos = F.avg_pool2d(protos, 5, stride=1, padding=2) * 4
     g = torch.Generator().manual_seed(seed)
@@ -93,12 +95,12 @@ def load_tensors(root: str, train: bool):
     """Descarga (si hace falta) Fashion-MNIST y lo devuelve como tensores normalizados."""
     from torchvision import datasets
     ds = datasets.FashionMNIST(root, train=train, download=True)
-    x = ds.data.float().div(255.0).unsqueeze(1)           # (N, 1, 28, 28) en [0, 1]
+    x = ds.data.float().div(255.0).unsqueeze(1)  # (N, 1, 28, 28) en [0, 1]
     x = (x - MEAN) / STD
     return x, ds.targets.clone()
 
 
-def build_data(args) -> dict:
+def build_data(args: argparse.Namespace) -> dict:
     """Carga todo en memoria y separa entrenamiento / validación / prueba."""
     if args.fake:
         x_all, y_all = make_fake(60000, seed=1)
@@ -143,7 +145,24 @@ def augment_batch(x: torch.Tensor, max_shift: int = 2) -> torch.Tensor:
     #       aleatorios dx, dy en [0, 2*max_shift], recorta ventanas de 28x28 por imagen
     #       (torch.stack) y voltea con x.flip(-1) las imágenes donde torch.rand(n) <
     #       0.5. Devuelve un tensor del mismo tamaño que x.
-    raise NotImplementedError("Completa el bloque TODO de arriba")
+
+    # https://docs.pytorch.org/docs/2.14/generated/torch.nn.functional.pad.html
+    # (padding_left, padding_right, padding_top, padding_bottom)
+    padding = (max_shift,) * 4
+    x_pad = F.pad(x, padding, value=(0 - MEAN) / STD)
+
+    dx = torch.randint(0, 2 * max_shift + 1, (n,)).tolist()
+    dy = torch.randint(0, 2 * max_shift + 1, (n,)).tolist()
+
+    cuts = []
+    for i in range(n):
+        # https://www.geeksforgeeks.org/python/how-to-access-and-modify-the-values-of-a-tensor-in-pytorch/
+        cuts.append(x_pad[i, :, dy[i]:dy[i] + 28, dx[i]:dx[i] + 28])
+
+    out = torch.stack(cuts)
+    flip_mask = torch.rand(n) < 0.5
+    out = torch.where(flip_mask.view(-1, 1, 1, 1), out.flip(-1), out)
+    return out
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -186,15 +205,15 @@ class SimpleCNN(nn.Module):
         #       usa nn.BatchNorm2d y bias=False en la convolución. Calcula tú mismo el
         #       número de entradas de la primera capa lineal (c2*7*7).
 
-        #CODIGO PARTE 2
+        # CÓDIGO PARTE 2
 
         pad = k // 2
-        bias = not use_bn          # con BN el sesgo sobra
+        bias = not use_bn  # con BN el sesgo sobra
 
         def block(c_in, c_out):
             layers = [nn.Conv2d(c_in, c_out, k, padding=pad, bias=bias)]
             if use_bn:
-                layers.append(nn.BatchNorm2d(c_out))
+                layers += [nn.BatchNorm2d(c_out)]
             layers += [nn.ReLU(), nn.MaxPool2d(2)]
             return layers
 
@@ -206,25 +225,25 @@ class SimpleCNN(nn.Module):
             nn.Linear(hidden, 10),
         )
 
-        #CODIGO PARTE 2
+        # CÓDIGO PARTE 2
 
     def forward(self, x):
         # TODO: Pasa x por self.features y luego por self.classifier; devuelve los
         #       logits (sin softmax).
-        return self.classifier(self.features(x)) #CODIGO PARTE 2
+        return self.classifier(self.features(x))  # CÓDIGO PARTE 2
 
 
 def count_params(model: nn.Module) -> int:
     """Número de parámetros entrenables del modelo."""
     # TODO: Suma p.numel() de los parámetros con requires_grad=True. Verifica a mano el
     #       resultado para SimpleCNN base.
-    return sum(p.numel() for p in model.parameters() if p.requires_grad) #CODIGO PARTE 2
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)  # CÓDIGO PARTE 2
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Entrenamiento y evaluación
 # ─────────────────────────────────────────────────────────────────────────────
-def run_epoch(model, loader, device, optimizer=None, augment=False):
+def run_epoch(model: nn.Module, loader: dict, device: torch.device, optimizer=None, augment=False) -> tuple:
     """Una pasada completa por `loader`. Si hay `optimizer`, entrena; si no, evalúa.
 
     Devuelve (pérdida_media, exactitud).
@@ -241,14 +260,14 @@ def run_epoch(model, loader, device, optimizer=None, augment=False):
             #       Si training: optimizer.zero_grad(), loss.backward(),
             #       optimizer.step(). Deben quedar definidas las variables `logits` y
             #       `loss`.
-            #CODIGO PARTE 2
+            # CÓDIGO PARTE 2
             logits = model(x)
             loss = F.cross_entropy(logits, y)
             if training:
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
-            #CODIGO PARTE 2
+            # CÓDIGO PARTE 2
             loss_sum += loss.item() * y.size(0)
 
             correct += (logits.argmax(1) == y).sum().item()
@@ -256,7 +275,8 @@ def run_epoch(model, loader, device, optimizer=None, augment=False):
     return loss_sum / seen, correct / seen
 
 
-def fit(model, loaders, device, epochs, lr=1e-3, augment=False, weight_decay=0.0, verbose=True):
+def fit(model: nn.Module, loaders: dict, device: torch.device,
+        epochs: int, lr=1e-3, augment=False, weight_decay=0.0, verbose=True) -> dict:
     """Entrena `epochs` épocas con Adam y registra el historial (incluye segundos por época)."""
     model.to(device)
     opt = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
@@ -289,7 +309,14 @@ def confusion_matrix(y_true: torch.Tensor, y_pred: torch.Tensor, n_classes: int 
     """Matriz de confusión cm[i, j] = # de ejemplos de clase real i predichos como j."""
     # TODO: Crea una matriz de ceros (n_classes x n_classes, dtype int) y acumula con
     #       np.add.at(cm, (y_true_np, y_pred_np), 1). Sin ciclos for sobre los ejemplos.
-    raise NotImplementedError("Completa el bloque TODO de arriba")
+
+    # https://pythonguides.com/pytorch-tensor-to-numpy/
+    y_true_np = y_true.detach().numpy().astype(int)
+    y_pred_np = y_pred.detach().numpy().astype(int)
+
+    _confusion_matrix = np.zeros((n_classes, n_classes), dtype=int)
+    np.add.at(_confusion_matrix, (y_true_np, y_pred_np), 1)
+    return _confusion_matrix
 
 
 def top_confusions(cm: np.ndarray, k: int = 5):
@@ -303,7 +330,7 @@ def top_confusions(cm: np.ndarray, k: int = 5):
 # ─────────────────────────────────────────────────────────────────────────────
 def _plt():
     import matplotlib
-    matplotlib.use("Agg")           # sin ventana: guarda archivos PNG
+    matplotlib.use("Agg")  # sin ventana: guarda archivos PNG
     import matplotlib.pyplot as plt
     return plt
 
@@ -324,7 +351,7 @@ def plot_samples(x, y, path, n=16):
     plt.close(fig)
 
 
-def plot_curves(histories: dict, path):
+def plot_curves(histories: dict, path: Path):
     plt = _plt()
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(10, 3.6))
     for i, (name, h) in enumerate(histories.items()):
@@ -342,7 +369,7 @@ def plot_curves(histories: dict, path):
     plt.close(fig)
 
 
-def plot_confusion(cm, path):
+def plot_confusion(cm: np.ndarray, path: Path):
     plt = _plt()
     fig, ax = plt.subplots(figsize=(6.2, 5.4))
     im = ax.imshow(cm, cmap="Blues")
@@ -359,10 +386,10 @@ def plot_confusion(cm, path):
     plt.close(fig)
 
 
-def plot_filters(model, path):
+def plot_filters(model: SimpleCNN, path: Path):
     """Filtros aprendidos por la primera capa convolucional."""
     plt = _plt()
-    w = model.features[0].weight.detach().cpu()           # (c1, 1, k, k)
+    w = model.features[0].weight.detach().cpu()  # (c1, 1, k, k)
     n = w.size(0)
     cols = min(n, 8)
     rows = (n + cols - 1) // cols
@@ -379,7 +406,7 @@ def plot_filters(model, path):
 
 
 @torch.no_grad()
-def plot_feature_maps(model, x, path, device, max_ch=8):
+def plot_feature_maps(model: nn.Module, x: torch.Tensor, path: Path, device: torch.device, max_ch: int = 8):
     """Mapas de activación (tras cada ReLU) para UNA imagen x de forma (1, 1, 28, 28)."""
     plt = _plt()
     model.eval()
@@ -403,7 +430,7 @@ def plot_feature_maps(model, x, path, device, max_ch=8):
     plt.close(fig)
 
 
-def plot_misclassified(x, y_true, y_pred, path, n=12):
+def plot_misclassified(x: torch.Tensor, y_true: torch.Tensor, y_pred: torch.Tensor, path: Path, n=12):
     plt = _plt()
     wrong = (y_true != y_pred).nonzero().flatten()[:n]
     fig, axes = plt.subplots(2, max(1, n // 2), figsize=(n * 0.9, 3.4), squeeze=False)
@@ -420,17 +447,17 @@ def plot_misclassified(x, y_true, y_pred, path, n=12):
 # ─────────────────────────────────────────────────────────────────────────────
 # Partes del laboratorio
 # ─────────────────────────────────────────────────────────────────────────────
-def part_data(args, data, out):
+def part_data(data: dict, out: Path):
     print("\n=== PARTE 1 · Exploración de datos ===")
     for split, (x, y) in data.items():
         counts = torch.bincount(y, minlength=10).tolist()
         print(f"  {split:5s}: x={tuple(x.shape)}  y={tuple(y.shape)}  "
               f"media={x.mean():.3f} std={x.std():.3f}  clases={counts}")
-    plot_samples(*data["train"], out / "01_muestras.png")
+    plot_samples(*data["train"], path=out / "01_muestras.png")
     print(f"  → {out / '01_muestras.png'}")
 
 
-def part_baselines(args, data, out, device):
+def part_baselines(args: argparse.Namespace, data: dict, out: Path, device: torch.device):
     print("\n=== PARTE 2 · Línea base (MLP) vs. CNN ===")
     results, histories = {}, {}
     for name, factory in (("MLP", MLP), ("CNN", SimpleCNN)):
@@ -451,13 +478,15 @@ def part_baselines(args, data, out, device):
     (out / "02_baselines.json").write_text(json.dumps(results, indent=2))
 
 
-def part_ablation(args, data, out, device):
+def part_ablation(args: argparse.Namespace, data: dict, out: Path, device: torch.device):
     print(f"\n=== PARTE 3 · Experimento controlado: '{args.ablation}' ===")
     results, histories = [], {}
     for cfg in ABLATIONS[args.ablation]:
-        cfg = dict(cfg)
+        cfg: dict[str, bool] = dict(cfg)
         augment = cfg.pop("augment", False)
-        name = ", ".join(f"{k}={v}" for k, v in {**cfg, **({"augment": augment} if args.ablation == "augment" else {})}.items())
+        name = ", ".join(f"{k}={v}" for k, v in {
+            **cfg, **({"augment": augment} if args.ablation == "augment" else {})
+        }.items())
         set_seed(args.seed)
         loaders = make_loaders(data, args.batch_size, args.seed)
         model = SimpleCNN(**cfg)
@@ -477,15 +506,15 @@ def part_ablation(args, data, out, device):
     (out / f"03_ablacion_{args.ablation}.json").write_text(json.dumps(results, indent=2))
 
 
-def part_interpret(args, data, out, device):
+def part_interpret(args: argparse.Namespace, data: dict, out: Path, device: torch.device):
     print("\n=== PARTE 4 · Evaluación final e interpretación ===")
     set_seed(args.seed)
     loaders = make_loaders(data, args.batch_size, args.seed)
     model = SimpleCNN()
     print(f"[CNN final] parámetros: {count_params(model):,}")
-    fit(model, loaders, device, args.epochs, lr=args.lr)
+    fit(model, loaders, device, args.epochs, lr=args.lr, augment=True)
 
-    preds, targets = predict(model, loaders["test"], device)       # ← el test se usa UNA vez
+    preds, targets = predict(model, loaders["test"], device)  # ← el test se usa UNA vez
     acc = (preds == targets).float().mean().item()
     print(f"\n  EXACTITUD EN TEST: {acc:.4f}")
 
@@ -513,6 +542,7 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--subset", type=int, default=0, help="usar solo N imágenes de entrenamiento")
     ap.add_argument("--threads", type=int, default=0, help="hilos de CPU (0 = valor por defecto)")
+    ap.add_argument("--cpu-only", action="store_true", help="bandera para indicar el uso del CPU")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--fake", action="store_true", help="datos sintéticos, sin descarga")
     ap.add_argument("--data-dir", default="data")
@@ -523,14 +553,14 @@ def main():
         torch.set_num_threads(args.threads)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    device = get_device()
+    device = get_device(args.cpu_only)
     print(f"Dispositivo: {device} | hilos CPU: {torch.get_num_threads()} | torch {torch.__version__}")
     if args.fake:
         print("AVISO: usando datos SINTÉTICOS (--fake). Los resultados no son de Fashion-MNIST.")
 
     data = build_data(args)
     if args.part == "data":
-        part_data(args, data, out)
+        part_data(data, out)
     elif args.part == "baselines":
         part_baselines(args, data, out, device)
     elif args.part == "ablation":

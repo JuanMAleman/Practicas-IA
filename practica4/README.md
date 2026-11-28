@@ -50,7 +50,7 @@ Este proyecto tiene como objetivo implementar una red neuronal convolucional (CN
 2. Abrir la carpeta de la práctica en VS Code.
 3. Crear un entorno virtual con `python -m venv .venv`.
 4. Activar el entorno virtual.
-5. Instalar las dependencias con `python -m pip install torch torchvision matplotlib numpy`.
+5. Instalar las dependencias con `python -m pip install -r requirements.txt`.
 6. Verificar el entorno con `python cnn_lab_scaffold.py --part data --fake`.
 7. Abrir `cnn_lab.ipynb`, seleccionar el kernel del entorno virtual y ejecutar las celdas en orden.
 
